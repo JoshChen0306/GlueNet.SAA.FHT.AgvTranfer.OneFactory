@@ -11,6 +11,8 @@ using System.Text.RegularExpressions;
 
 namespace SCP.Controllers
 {
+    // 整個 controller 需登入：RegisterLot／ClearLot／Release 等會改 oPort／oNeed 的 API 只給 Dispatch 頁面用，不開放匿名
+    [Authorize]
     public class DispatchController : Controller
     {
         private readonly IConfiguration _configuration;
@@ -21,7 +23,6 @@ namespace SCP.Controllers
             _configuration = configuration;
 
         }
-        [Authorize]
         public IActionResult Index()
         {
             var areas = _configuration.GetSection("Area").Get<Dictionary<string, string>>();
