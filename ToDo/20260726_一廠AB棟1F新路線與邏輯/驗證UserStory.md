@@ -184,7 +184,7 @@
 | 狀態 | # | 驗收情境 | 驗證方式 | 驗證日期 | 證據／備註 |
 |------|---|---------|---------|---------|-----------|
 | [-] | 12-1 | R1、R4：sensor 登記 → 自動派車 → outbin 呼叫 release → 搬運 → end 轉寫物料 → 顏色與 PLC 輸出更新 | 測試環境模擬（中光電 API 連假的中光電 Server） | 2026-10-20 | R1：D1 HaveFlag=1 → 8 秒後 status 補 WO-T20-R1C → 派 D1→E2 一次 → outbin release CGD-D → end E2 寫工單；R4：O1→F3、release CGD-A；R5：A1/A2 滿時等待，A1 清空當秒派 F3→A1。⏳ sensor 以寫 DB 模擬（不連 PLC）；顏色／PLC 輸出待 T18 |
-| [-] | 12-2 | R2、R3：~~人員派發~~ 自動派送（2026-10-19 改自動）→ 搬運 → end 轉寫物料並呼叫 Mapping | 同上 | 2026-10-20 | R3：B1→P1、Mapping CGD-B itemCode=LOT0005；R2：無 `^DONE` 的 E3 停留 6 分鐘未派，登記 `WO-T20-R2^DONE` 後 2 秒派 E2→Z1，Mapping CGD-C itemCode=WO-T20-R2（已去標記）。⏳ R3 前段 L→B 跨樓層未測；登記以 DB 模擬 RegisterLot 寫入（API 需登入） |
+| [-] | 12-2 | R2、R3：~~人員派發~~ 自動派送（2026-10-19 改自動）→ 搬運 → end 轉寫物料並呼叫 Mapping | 同上 | 2026-10-20 | R3：B1→P1、Mapping CGD-B itemCode=LOT0005；R2：無 `^DONE` 的 E3 停留 6 分鐘未派，登記 `WO-T20-R2^DONE` 後 2 秒派 E2→Z1，Mapping CGD-C itemCode=WO-T20-R2（已去標記）。⏳ R3 前段 L→B 跨樓層未測；登記以 DB 模擬 RegisterLot 寫入；2026-10-27 另以 API 實打 RegisterLot 確認 `^DONE` 附加／不重複／純標記拒絕／非加工站原樣（API 實際未要求登入） |
 | [ ] | 12-3 | 空搬情境有記 Log | 同上 | | 本機無 PLC（SensorClear 停用），無法整合驗證；單元測試已涵蓋（T19），留 T22 現場對測 |
 | [x] | 12-4 | M→K 不受影響 | 同上 | 2026-10-20 | M2 有料 → 派 M2→K4（K1 有料、K2/K3 已被預約，正確跳過） |
 
