@@ -123,6 +123,16 @@
 - [x] Given `oPortPlc` 不存在、無資料或讀取失敗，When ACC 啟動，Then 退回設定檔 `SensorMap`（現行 B1=M10 照舊）並記 Log 說明來源
 - [x] `Deploy_oPortPlc_ABBuilding1F.sql` 可重複執行（第二次執行資料不變），填入暫定 sensor 與三色燈位址
 
+### AC-5b 🧪 支援兩顆 PLC（T31，2026-12-15 新增，Given-When-Then）
+
+- [ ] 🧪 Given 站點分屬 PLC 1、PLC 2，When 啟動，Then 各站只讀寫所屬 PLC，兩顆可使用相同位址
+- [ ] 🧪 Given 其中一顆 PLC 斷線或非 RUN，When 掃描，Then 只暫停該顆的站點（不清空、不登記），另一顆照常運作
+- [ ] 🧪 Given 同一顆 PLC 內位址重複，When 載入點位，Then 保留第一站並記 WARN（維持現行行為）
+- [ ] 🧪 Given 目的站屬 PLC 2，When 收到 end 回呼，Then 由 PLC 2 的掃描判定空搬；PLC 2 的站清空時同樣通知中光電 release
+- [ ] 🧪 Given 舊設定檔（無 PLC 清單）或 DB 尚無 PlcNo 欄位，When 啟動，Then 全部視為 PLC 1，B1 監控行為不變並記 WARN
+- [ ] 🧪 Given 站點的 PlcNo 不在設定清單，When 載入點位，Then 略過該站並記 WARN，其他站不受影響
+- [ ] 部署 SQL 可重複執行，且不覆寫現場已修改的 PlcNo、位址與啟用旗標
+
 ### AC-6 🧪 空搬偵測（T19，Given-When-Then）
 
 > 2026-10-19 調整（使用者確認）：偵測放 ACC，讀 PLC sensor（StockSensorLink）而非 oPort.HaveFlag——end 回呼會無條件把目的站寫成有料，HaveFlag 無法反映實際到料。
