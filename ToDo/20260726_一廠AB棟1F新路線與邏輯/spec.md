@@ -133,7 +133,7 @@
 - [x] 🧪 Given 舊設定檔（無 PLC 清單、漏宣告或格式錯誤），When 啟動，Then 只連 PLC 1、B1 監控行為不變並記 WARN；PlcNo=2 的站略過，不可拿其位址讀 PLC 1
 - [x] 🧪 Given sensor 與三色燈屬同一顆 PLC，When 同時運作，Then 共用一條連線；燈號位址設錯不可反覆中斷 sensor 的連線
 - [x] 🧪 Given 站點的 PlcNo 不在設定清單，When 載入點位，Then 略過該站並記 WARN，其他站不受影響
-- [ ] 部署 SQL 可重複執行，且不覆寫現場已修改的 PlcNo、位址與啟用旗標（例外：首次新增 PlcNo 欄位時，中光電四站的原位址屬於迅得 PLC，一併停用）
+- [x] 部署 SQL 可重複執行，且不覆寫現場已修改的 PlcNo、位址與啟用旗標（例外：首次新增 PlcNo 欄位時，中光電四站的原位址屬於迅得 PLC，一併停用）
 
 ### AC-6 🧪 空搬偵測（T19，Given-When-Then）
 

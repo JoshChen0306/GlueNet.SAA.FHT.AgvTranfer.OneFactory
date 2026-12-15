@@ -62,13 +62,13 @@ BEGIN
     -- 原位址是對迅得 PLC 設的，換到中光電 PLC 是別的點位：一併停用，確認新位址後再逐站啟用，
     -- 否則讀到 OFF 會誤清庫位並送 release、燈號會寫到未規劃的 M bit
     IF EXISTS (SELECT 1 FROM [dbo].[oPortPlc] WHERE [StationNo] IN ('O1', 'P1', 'Z1', 'D1') AND ([SensorUseFlag] = 'Y' OR [LampUseFlag] = 'Y'))
-        PRINT '⚠️ 中光電站點原本已啟用 sensor 或三色燈，已改為停用；請填入中光電 PLC 的位址後再啟用'
+        PRINT N'警告：中光電站點原本已啟用 sensor 或三色燈，已改為停用；請填入中光電 PLC 的位址後再啟用'
 
     -- 同一批次內欄位尚未可見，需以動態 SQL 更新
     EXEC (N'UPDATE [dbo].[oPortPlc] SET [PlcNo] = 2, [SensorUseFlag] = ''N'', [LampUseFlag] = ''N'' WHERE [StationNo] IN (''O1'', ''P1'', ''Z1'', ''D1'')')
 
     COMMIT TRANSACTION
-    PRINT 'oPortPlc 新增 PlcNo 欄位，中光電 O1/P1/Z1/D1 設為 2'
+    PRINT N'oPortPlc 新增 PlcNo 欄位，中光電 O1/P1/Z1/D1 設為 2'
 END
 GO
 
