@@ -16,8 +16,10 @@
    - R1：中光電 D → 迅得 2/3/4（檢查目的空位 → 搬運 → 更新物料資訊）
    - R2：迅得 2/3/4 → 中光電 C（原需求為多來源合併、最舊物料優先 FIFO；2026-10-08 改為**人員自選起點，系統不排序、不強制最舊優先**）
    - R3：迅得 1 → 中光電 B
-   - 觸發方式（2026-10-06 客戶流程圖）：R1、R4 由中光電貨架 Sensor ON 自動派送；**R2、R3 由人員派發**
+   - 觸發方式（2026-10-06 客戶流程圖）：R1、R4 由中光電貨架 Sensor ON 自動派送；~~R2、R3 由人員派發~~
+   - 🆕 2026-10-19（客戶 `高技AB棟AGV搬運邏輯表.xlsx`，使用者確認）：**R2、R3 改為自動派送**，人員派發保留作例外備援。R2 只送「加工完成並由人員在 SCP 登記」的物料（WorkOrder 附加 `^DONE`）；R3 為 L→B 跨樓層送達 B1 後，中光電B 為空即建 1F 同樓層任務
    - R4：中光電 A → 迅得 5/6/7（原文件 E 欄「檢查2/3/4」為筆誤，2026-07-26 已確認為 5/6/7）
+   - 🆕 R5（2026-10-19 新增）：迅得 5/6/7 → A1、A2（客戶圖「梯1、梯2」）空盤自動派送
 2. **地圖**：1F 底圖納入 AB 棟連廊與新貨架區、appsettings 樓層/區域/MapCode 設定、地圖顯示
 3. **貨架**：新區域代碼規劃、oPort 站點資料建置、儲位設定頁支援
 4. **sensor 自動搬運**：沿用 B1 現行鏈路（ACC StockSensorLink 讀 PLC → 更新 oPort → SCP 輪詢），AutoDispatchService 重構為規則驅動並新增 R1、R4（R2、R3 為人員派發）
@@ -88,27 +90,63 @@
 - [ ] Given 規則 Enabled=false，When 引擎執行，Then 該路線整條跳過
 - [ ] Given 既有 M→K 路線收斂為規則後，When 引擎執行，Then 行為與重構前一致（回歸）
 
+### AC-3a 🧪 2026-10-19 需求變更：R2／R3 自動化與 R5（T26～T28，Given-When-Then）
+
+- [ ] Given R5 規則啟用、F 站 HaveFlag=1、A1 或 A2 為空位，When 引擎執行，Then 建立 F→A 的 oNeed；Given A1、A2 皆非空位，Then 不建任務；停用站（A3～A5，UseFlag=N）不被選為終點
+- [ ] Given 人員在加工站區域（E）登記物料，When `RegisterLot` 完成，Then WorkOrder 附加 `^DONE`；重複登記不重複附加；非加工站區域不附加
+- [ ] Given E 站 HaveFlag=3 但 WorkOrder 無 `^DONE`（D 剛送達），When 引擎執行 R2，Then 不派車；Given 有 `^DONE` 且中光電C 為空，Then 建立 E→Z 的 oNeed
+- [ ] Given R2 建立任務，When 寫入 oNeed，Then WorkOrder 已移除 `^DONE`（自動與人員派發兩條路徑皆同）；ACC 呼叫 Mapping 時 itemCode 不含標記
+- [ ] Given 規則未設 `SourceWorkOrderMarker`，When 引擎執行，Then M→K、R1、R4 行為不變（回歸）
+- [ ] Given B1 HaveFlag=3（L→B 送達）且中光電B HaveFlag=0，When 引擎執行 R3，Then 建立 B1→P1 的 oNeed；Given 中光電B 有貨，Then 不建任務
+- [ ] 地圖／儲位頁顯示工單時不顯示 `^DONE` 標記
+
 ### AC-4 🧪 物料資訊轉寫（T8，Given-When-Then）
 
-- [ ] Given 任務完成事件，When 執行轉寫，Then 目的地 oPort 取得來源的 RackId/WorkOrder 並更新 PutTime，來源站清空
+> 2026-10-12：T8 取消，ACC 既有 outbin／end 回呼已實作（outbin 清空起點、end 寫入終點），改於 T20 現場整合驗證。
+
+- [x] Given 任務完成事件，When 執行轉寫，Then 目的地 oPort 取得來源的 RackId/WorkOrder 並更新 PutTime，來源站清空（2026-10-20 本機整合測試驗證）
 - [ ] Given 轉寫過程 DB 例外，When 執行轉寫，Then 記 Error Log 且不產生半套資料（來源與目的一致性）
 
 ### AC-5 貨架狀態顯示與 PLC 輸出（T14、T15、T17、T18）
 
 - [ ] 狀態定義規格文件經迅得/客戶確認（含顏色 ↔ 狀態值 ↔ PLC 位址對應）
 - [ ] 前端地圖/儲位頁依物料狀態顯示對應顏色
-- [ ] 🧪 Given 貨架狀態變化，When 輸出服務輪詢，Then 以 SetDevice2 寫入對應 PLC 位址；Given 狀態無變化，Then 不重複寫入
-- [ ] 🧪 Given PLC 寫入失敗，When 下一輪輪詢，Then 記 Warning Log 並依最新狀態重寫（自癒），不中斷服務
+- [x] 🧪 Given 貨架狀態變化，When 輸出服務輪詢，Then 以 SetDevice2 寫入對應 PLC 位址；Given 狀態無變化，Then 不重複寫入
+- [x] 🧪 Given PLC 寫入失敗，When 下一輪輪詢，Then 記 Warning Log 並依最新狀態重寫（自癒），不中斷服務
 - [ ] 現場對測：三色燈狀態與 SCP 顯示一致（斷線恢復後燈號自動追上）
+
+### AC-5a 🧪 PLC 點位表移入 DB（T29，2026-10-20 新增，Given-When-Then）
+
+- [x] Given `oPortPlc` 有啟用（SensorUseFlag=Y）且 SensorAddress 非空的資料，When ACC 啟動，Then sensor 監控使用 DB 的對應（不讀設定檔 SensorMap）
+- [x] Given `oPortPlc` 的某列 SensorUseFlag=N 或 SensorAddress 空白，When 載入，Then 該站不納入 sensor 監控
+- [x] 暫定位址預設不啟用：部署後只有 B1 sensor（M10）啟用、三色燈全部不啟用（LampUseFlag=N），現場行為與部署前相同
+- [x] Given `oPortPlc` 不存在、無資料或讀取失敗，When ACC 啟動，Then 退回設定檔 `SensorMap`（現行 B1=M10 照舊）並記 Log 說明來源
+- [x] `Deploy_oPortPlc_ABBuilding1F.sql` 可重複執行（第二次執行資料不變），填入暫定 sensor 與三色燈位址
+
+### AC-5b 🧪 支援兩顆 PLC（T31，2026-12-15 新增，Given-When-Then）
+
+- [x] 🧪 Given 站點分屬 PLC 1、PLC 2，When 啟動，Then 各站只讀寫所屬 PLC，兩顆可使用相同位址
+- [x] 🧪 Given 其中一顆 PLC 斷線或非 RUN，When 掃描，Then 只暫停該顆的站點（不清空、不登記），另一顆照常運作
+- [x] 🧪 Given 同一顆 PLC 內位址重複，When 載入點位，Then 保留第一站並記 WARN（維持現行行為）
+- [x] 🧪 Given 目的站屬 PLC 2，When 收到 end 回呼，Then 由 PLC 2 的掃描判定空搬；PLC 2 的站清空時同樣通知中光電 release
+- [x] 🧪 Given DB 尚無 PlcNo 欄位，When 啟動，Then 全部視為 PLC 1，B1 監控行為不變並記 WARN
+- [x] 🧪 Given 舊設定檔（無 PLC 清單、漏宣告或格式錯誤），When 啟動，Then 只連 PLC 1、B1 監控行為不變並記 WARN；PlcNo=2 的站略過，不可拿其位址讀 PLC 1
+- [x] 🧪 Given sensor 與三色燈屬同一顆 PLC，When 同時運作，Then 共用一條連線；燈號位址設錯不可反覆中斷 sensor 的連線
+- [x] 🧪 Given 站點的 PlcNo 不在設定清單，When 載入點位，Then 略過該站並記 WARN，其他站不受影響
+- [x] 部署 SQL 可重複執行，且不覆寫現場已修改的 PlcNo、位址與啟用旗標（例外：首次新增 PlcNo 欄位時，中光電四站的原位址屬於迅得 PLC，一併停用）
 
 ### AC-6 🧪 空搬偵測（T19，Given-When-Then）
 
-- [ ] Given AGV 搬運任務完成且目的地 sensor 訊號 ON，When 偵測執行，Then 不記異常
-- [ ] Given 任務完成但目的地 sensor 訊號非 ON，When 偵測執行，Then 判定空搬並寫 Warning Log（含任務號、起訖站、時間）
-- [ ] 只寫 Log，不做畫面顯示（2026-07-26 確認）
+> 2026-10-19 調整（使用者確認）：偵測放 ACC，讀 PLC sensor（StockSensorLink）而非 oPort.HaveFlag——end 回呼會無條件把目的站寫成有料，HaveFlag 無法反映實際到料。
+
+- [x] Given AGV 搬運任務完成且目的地 sensor 訊號 ON，When 偵測執行，Then 不記異常
+- [x] Given 任務完成但目的地 sensor 訊號連續 ConfirmCount 輪 OFF，When 偵測執行，Then 判定空搬並寫 Warning Log（含任務號、起訖站、時間）
+- [x] Given 完成瞬間 sensor 短暫 OFF 後轉 ON（未達 ConfirmCount），When 偵測執行，Then 不誤判空搬（去抖涵蓋 sensor 延遲）
+- [x] Given 目的站不在 SensorMap 或站號為空，When 任務完成，Then 不判定空搬（無 sensor 記 Trace；站號為空記資料異常 Warning）
+- [x] 只寫 Log，不做畫面顯示（2026-07-26 確認）
 
 ### AC-7 整合驗證（T20、T22~T24）
 
-- [ ] R1~R4 全流程（sensor 登記 → 自動派車 → 搬運 → 物料轉寫 → 狀態輸出）於測試環境跑通
+- [ ] R1~R5 全流程（sensor 登記 → 自動派車 → 搬運 → 物料轉寫 → 狀態輸出）於測試環境跑通；含 R2「D 送達 → 清空 → 登記 `^DONE` → 自動送 C」與 R3「L→B 跨樓層 → B1→P1 同樓層」接續流程
 - [ ] 與迅得 PLC/sensor 對測通過；與中光電聯測交接流程通過
 - [ ] 部署依 deployment-checklist 5 項全數通過

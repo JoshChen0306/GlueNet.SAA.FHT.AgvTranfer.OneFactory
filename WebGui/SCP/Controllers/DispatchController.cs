@@ -11,6 +11,8 @@ using System.Text.RegularExpressions;
 
 namespace SCP.Controllers
 {
+    // 整個 controller 需登入：RegisterLot／ClearLot／Release 等會改 oPort／oNeed 的 API 只給 Dispatch 頁面用，不開放匿名
+    [Authorize]
     public class DispatchController : Controller
     {
         private readonly IConfiguration _configuration;
@@ -21,7 +23,6 @@ namespace SCP.Controllers
             _configuration = configuration;
 
         }
-        [Authorize]
         public IActionResult Index()
         {
             var areas = _configuration.GetSection("Area").Get<Dictionary<string, string>>();
@@ -167,7 +168,8 @@ namespace SCP.Controllers
             {
                 registerAreas = areaRules.RegisterAreas,
                 releaseAreas = areaRules.ReleaseAreas,
-                clickableAreas = areaRules.ClickableAreas
+                clickableAreas = areaRules.ClickableAreas,
+                dispatchRoutes = areaRules.DispatchRoutes
             };
 
             return View();
@@ -208,7 +210,23 @@ namespace SCP.Controllers
                     .Where(p => p.StationNo == objStation)
                     .FirstOrDefault()?.WorkOrder ?? "";
             }
-            
+            // 移除 ^DONE 加工完成標記：只用於派送判斷，不可經 oMission 帶到中光電 Mapping 的 itemCode
+            workOrder = WorkOrderMarker.Strip(workOrder);
+
+            // AreaRules.DispatchRoutes 列管的起點區（R2 E→Z、R3 B→P）：後端檢查起點有貨、終點為允許目的區的空位
+            // 其他區域（A→K、L→B）維持原流程，不做以下檢查
+            var areaRules = new AreaRuleProvider(_configuration);
+            var sourceArea = string.IsNullOrEmpty(objStation) ? "" : objStation.Substring(0, 1).ToUpper();
+            if (areaRules.IsDispatchRouteArea(sourceArea))
+            {
+                var rejectMessage = ValidateDispatchRoute(areaRules, sourceArea, objStation, endStation);
+                if (rejectMessage != null)
+                {
+                    LogMgt.Logger?.Warn($"[InsertoNeed] 拒絕派送：ObjStation={objStation}, EndStation={endStation}, 原因={rejectMessage}");
+                    return BadRequest(new { message = rejectMessage });
+                }
+            }
+
             if (string.IsNullOrEmpty(endStation)) return BadRequest(new { message = "暫存區無空架" });
 
             string sql = "INSERT INTO oNeed (ObjStation,RackId,WorkOrder,EndStation,TaskSource,TaskDateTime,AssignFlag) VALUES({0},{1},{2},{3},{4},{5},{6})";
@@ -223,6 +241,55 @@ namespace SCP.Controllers
             }
 
             return Ok();
+        }
+
+        /// <summary>
+        /// DispatchRoutes 人工派送檢查；通過回傳 null，否則回傳給操作人員看的原因。
+        /// </summary>
+        private string? ValidateDispatchRoute(AreaRuleProvider areaRules, string sourceArea, string objStation, string endStation)
+        {
+            var targetAreas = areaRules.GetDispatchTargets(sourceArea);
+            var targetLabel = string.Join("、", targetAreas.Select(areaRules.GetAreaLabel));
+
+            if (string.IsNullOrEmpty(endStation))
+            {
+                return $"{targetLabel}沒有可放置的空位";
+            }
+
+            var source = _DBContext.oPort.FirstOrDefault(p => p.StationNo == objStation);
+            if (source == null)
+            {
+                return $"起點 {objStation} 不存在";
+            }
+            if (source.HaveFlag != "3")
+            {
+                return $"起點 {objStation} 沒有物料，請重新選擇";
+            }
+            if (StationAvailability.IsPendingAsBegin(_DBContext, objStation))
+            {
+                return $"起點 {objStation} 已有進行中的派送任務";
+            }
+
+            var endArea = endStation.Substring(0, 1).ToUpper();
+            if (!targetAreas.Contains(endArea))
+            {
+                return $"終點 {endStation} 不在可派送區域（{targetLabel}）";
+            }
+
+            var target = _DBContext.oPort.FirstOrDefault(p => p.StationNo == endStation);
+            if (target == null)
+            {
+                return $"終點 {endStation} 不存在";
+            }
+            if (!StationAvailability.IsEmptySlot(target))
+            {
+                return $"終點 {endStation} 已有貨架或不可使用，請重新選擇";
+            }
+            if (StationAvailability.IsPendingAsEnd(_DBContext, endStation))
+            {
+                return $"終點 {endStation} 已被其他任務指派，請重新選擇";
+            }
+            return null;
         }
 
         public IActionResult DeleteoNeed([FromBody] Dictionary<string, string> need)
@@ -367,6 +434,21 @@ namespace SCP.Controllers
                         p.PutTime,
                         p.MachineName
                     })
+                    .ToList()
+                    .Select(p => new
+                    {
+                        p.Area,
+                        p.Port,
+                        p.BgnToEnd,
+                        p.Reserve,
+                        p.StationNo,
+                        p.Block,
+                        p.HaveFlag,
+                        WorkOrder = WorkOrderMarker.Strip(p.WorkOrder),   // 畫面不顯示 ^DONE 標記
+                        p.RackId,
+                        p.PutTime,
+                        p.MachineName
+                    })
                     .ToList();
 
                 return Json(stations);
@@ -439,6 +521,18 @@ namespace SCP.Controllers
                 {
                     // 站點不是空架，但仍允許覆蓋登記
                     // 可在此處記錄日誌
+                }
+
+                // 加工站區域（AreaRules:ProcessDoneAreas，例：迅得2/3/4）：人員加工後登記，附加 ^DONE 供 R2 自動派送判斷
+                // 其他區域工單原樣保存（前置清理計畫 B6：不再增刪任何標記）
+                if (new AreaRuleProvider(_configuration).IsProcessDoneArea(stationArea))
+                {
+                    // 條碼剛好是標記本身時，移除後沒有工單 → 視同未輸入（否則 R2 會派出無工單任務，中光電收不到 Mapping）
+                    if (string.IsNullOrEmpty(WorkOrderMarker.Strip(workOrder)))
+                    {
+                        return BadRequest(new { message = "請輸入工單條碼" });
+                    }
+                    workOrder = WorkOrderMarker.MarkProcessDone(workOrder);
                 }
 
                 // 更新 oPort 表

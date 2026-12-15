@@ -93,12 +93,70 @@ namespace HikAGVWebAPI.App_Start
             return JsonConvert.DeserializeObject<List<oPortModel>>(sJson);
         }
 
+        /// <summary>
+        /// 該站是否為已派出任務的起點（oRequire OkFlag 空/R、oMission OkFlag 空/Y/R，與 SCP StationAvailability 定義一致）。
+        /// </summary>
+        public bool Exists_ActiveTaskAsBegin(string StationNo)
+        {
+            string sSQL = $@"select case when exists (select 1 from oRequire
+                                                       where BeginStation = '{StationNo}'
+                                                         and (OkFlag is null or OkFlag in ('', 'R')))
+                                          or exists (select 1 from oMission
+                                                       where BeginStation = '{StationNo}'
+                                                         and (OkFlag is null or OkFlag in ('', 'Y', 'R')))
+                                        then 1 else 0 end ";
+            DataTable dt = mSql.QuerySqlByAutoOpen(sSQL).Tables[0];
+            return Convert.ToInt32(dt.Rows[0][0]) == 1;
+        }
+
+        /// <summary>該站是否為 AGV 已開始執行（oMission OkFlag='R'）任務的起點。</summary>
+        public bool Exists_RunningMissionAsBegin(string StationNo)
+        {
+            string sSQL = $@"select case when exists (select 1 from oMission
+                                                       where BeginStation = '{StationNo}'
+                                                         and OkFlag = 'R')
+                                        then 1 else 0 end ";
+            DataTable dt = mSql.QuerySqlByAutoOpen(sSQL).Tables[0];
+            return Convert.ToInt32(dt.Rows[0][0]) == 1;
+        }
+
         public List<oShuttleModel> Select_oShuttle()
         {
             string sSQL = $@"select * from oShuttle ";
             DataTable dt = mSql.QuerySqlByAutoOpen(sSQL).Tables[0];
             string sJson = JsonConvert.SerializeObject(dt);
             return JsonConvert.DeserializeObject<List<oShuttleModel>>(sJson);
+        }
+
+        /// <summary>站點 PLC 點位（sensor／三色燈）；資料表不存在時由呼叫端接例外退回設定檔（T29）。</summary>
+        public List<oPortPlcModel> Select_oPortPlc()
+        {
+            // 用 select *：DB 尚未加 PlcNo 欄位時仍可讀（PlcNo 為 null，視為 PLC 1），B1 監控不因部署順序停擺（T31）
+            string sSQL = @"select *
+                              from oPortPlc
+                             order by StationNo ";
+            DataTable dt = mSql.QuerySqlByAutoOpen(sSQL).Tables[0];
+            string sJson = JsonConvert.SerializeObject(dt);
+            return JsonConvert.DeserializeObject<List<oPortPlcModel>>(sJson);
+        }
+
+        /// <summary>一次查多站 HaveFlag（三色燈輸出每輪一次，T18）；查不到的站不在回傳中。失敗時丟例外由呼叫端處理。</summary>
+        public Dictionary<string, string> Select_oPortHaveFlag(IEnumerable<string> stationNos)
+        {
+            var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var list = string.Join(",", stationNos.Select(s => $"'{s.Replace("'", "''")}'"));
+            if (list.Length == 0)
+            {
+                return result;
+            }
+
+            string sSQL = $@"select StationNo, HaveFlag from oPort where StationNo in ({list}) ";
+            DataTable dt = mSql.QuerySqlByAutoOpen(sSQL).Tables[0];
+            foreach (DataRow row in dt.Rows)
+            {
+                result[Convert.ToString(row["StationNo"]).Trim()] = row["HaveFlag"] == DBNull.Value ? null : Convert.ToString(row["HaveFlag"]);
+            }
+            return result;
         }
 
         public List<oTaskTypeRouteModel> Select_oTaskTypeRoute(string moveType)
@@ -252,6 +310,31 @@ namespace HikAGVWebAPI.App_Start
             mSql.WriteSqlByAutoOpen(sSQL);
         }
 
+        /// <summary>中光電來源站 Sensor ON：只在 HaveFlag=0 時登記為 1（有貨架、無工單），PutTime 設為現在供 FIFO 排序。</summary>
+        public void Update_oPortRackPresent(string StationNo)
+        {
+            string sSQL = $@"update oPort
+                                set HaveFlag = '1'
+                                   ,PutTime = '{DateTime.Now.ToString("yyyyMMddHHmmssffffff")}'
+                              where StationNo = '{StationNo}'
+                                and HaveFlag = '0' ";
+            mSql.WriteSqlByAutoOpen(sSQL);
+        }
+
+        /// <summary>R1 來源站補資料（中光電 status 取得 itemCode）：只在 HaveFlag=1 時改為 3 並寫入 WorkOrder，PutTime 設為現在。</summary>
+        public int Update_oPortMaterial(string StationNo, string WorkOrder)
+        {
+            string sSQL = $@"update oPort
+                                set HaveFlag = '3'
+                                   ,WorkOrder = '{WorkOrder.Replace("'", "''")}'
+                                   ,PutTime = '{DateTime.Now.ToString("yyyyMMddHHmmssffffff")}'
+                              where StationNo = '{StationNo}'
+                                and HaveFlag = '1';
+                             select @@ROWCOUNT ";
+            DataTable dt = mSql.QuerySqlByAutoOpen(sSQL).Tables[0];
+            return Convert.ToInt32(dt.Rows[0][0]);
+        }
+
         public void Update_oPort(oMissionModel oMission, string HaveFlag)
         {
             string sSQL = $@"update oPort
@@ -279,6 +362,17 @@ namespace HikAGVWebAPI.App_Start
             string sSQL = $@"delete oMission
                               where TaskDateTime = {oMission.TaskDateTime} ";
             mSql.WriteSqlByAutoOpen(sSQL);
+        }
+
+        /// <summary>刪除該站為起點、尚未派出（AssignFlag 空）的 oNeed，回傳刪除筆數。</summary>
+        public int Delete_oNeedUndispatched(string StationNo)
+        {
+            string sSQL = $@"delete oNeed
+                              where ObjStation = '{StationNo}'
+                                and (AssignFlag is null or AssignFlag = '');
+                             select @@ROWCOUNT ";
+            DataTable dt = mSql.QuerySqlByAutoOpen(sSQL).Tables[0];
+            return Convert.ToInt32(dt.Rows[0][0]);
         }
         #endregion 刪除類
 

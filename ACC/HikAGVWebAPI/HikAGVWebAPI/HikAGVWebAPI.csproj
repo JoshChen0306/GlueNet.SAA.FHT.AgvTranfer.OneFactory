@@ -103,12 +103,18 @@
     <Content Include="Web.config" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="App_Start\CgdWcsLink.cs" />
     <Compile Include="App_Start\CooldownTracker.cs" />
     <Compile Include="App_Start\CrossFloorDecision.cs" />
     <Compile Include="App_Start\CrossFloorManager.cs" />
     <Compile Include="App_Start\Dispatch.cs" />
     <Compile Include="App_Start\ElevatorPathCalculator.cs" />
+    <Compile Include="App_Start\PlcConnectionPool.cs" />
+    <Compile Include="App_Start\PlcEndpoints.cs" />
+    <Compile Include="App_Start\PlcGroups.cs" />
+    <Compile Include="App_Start\PlcContracts.cs" />
     <Compile Include="App_Start\PlcDevice.cs" />
+    <Compile Include="App_Start\RackStatusOutputManager.cs" />
     <Compile Include="App_Start\ShuttleMapCodeResolver.cs" />
     <Compile Include="App_Start\StockSensorLinkManager.cs" />
     <Compile Include="App_Start\WebApiConfig.cs" />
@@ -140,6 +146,7 @@
     <Compile Include="Models\oPortModel.cs" />
     <Compile Include="Models\oRequireModel.cs" />
     <Compile Include="Models\oShuttleModel.cs" />
+    <Compile Include="Models\oPortPlcModel.cs" />
     <Compile Include="Models\oTaskTypeRouteModel.cs" />
     <Compile Include="Models\AGVCallBackModel.cs" />
     <Compile Include="Models\CancelTaskModel.cs" />

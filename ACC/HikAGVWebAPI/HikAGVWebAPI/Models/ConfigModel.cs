@@ -299,6 +299,76 @@ namespace HikAGVWebAPI
     #endregion Elevator Config
 
     #region SensorClear Config
+    /// <summary>中光電儲位 API 介接（T25）</summary>
+    public class SectionCgdWcs : ConfigurationSection
+    {
+        [ConfigurationProperty(nameof(CgdWcsSettings))]
+        public CgdWcsSettings CgdWcsSettings
+        {
+            get { return (CgdWcsSettings)this[nameof(CgdWcsSettings)]; }
+            set { this[nameof(CgdWcsSettings)] = value; }
+        }
+    }
+
+    public class CgdWcsSettings : ConfigurationElement
+    {
+        // 總開關：false 或整段缺失 → 不呼叫中光電
+        [ConfigurationProperty(nameof(Enable), DefaultValue = "false", IsRequired = false)]
+        public string Enable
+        {
+            get { return (string)this[nameof(Enable)]; }
+            set { this[nameof(Enable)] = value; }
+        }
+
+        // 中光電 WCS Base URL（例：http://10.0.0.1:8080）
+        [ConfigurationProperty(nameof(BaseUrl), DefaultValue = "http://localhost:5080", IsRequired = false)]
+        public string BaseUrl
+        {
+            get { return (string)this[nameof(BaseUrl)]; }
+            set { this[nameof(BaseUrl)] = value; }
+        }
+
+        // 單次呼叫逾時（毫秒）
+        [ConfigurationProperty(nameof(TimeoutMs), DefaultValue = 5000, IsRequired = false)]
+        public int TimeoutMs
+        {
+            get { return (int)this[nameof(TimeoutMs)]; }
+            set { this[nameof(TimeoutMs)] = value; }
+        }
+
+        // release／Mapping 失敗重試間隔（秒，逗號分隔）
+        [ConfigurationProperty(nameof(RetryDelaysSec), DefaultValue = "5,15,60", IsRequired = false)]
+        public string RetryDelaysSec
+        {
+            get { return (string)this[nameof(RetryDelaysSec)]; }
+            set { this[nameof(RetryDelaysSec)] = value; }
+        }
+
+        // 我方站號:中光電 binCode，逗號分隔
+        [ConfigurationProperty(nameof(BinCodeMap), DefaultValue = "", IsRequired = false)]
+        public string BinCodeMap
+        {
+            get { return (string)this[nameof(BinCodeMap)]; }
+            set { this[nameof(BinCodeMap)] = value; }
+        }
+
+        // 需查 status 補資料的來源站（R1 物料，例：D1；R4 空盤不查）
+        [ConfigurationProperty(nameof(StatusStations), DefaultValue = "", IsRequired = false)]
+        public string StatusStations
+        {
+            get { return (string)this[nameof(StatusStations)]; }
+            set { this[nameof(StatusStations)] = value; }
+        }
+
+        // 補資料輪詢間隔（毫秒）
+        [ConfigurationProperty(nameof(StatusPollMs), DefaultValue = 10000, IsRequired = false)]
+        public int StatusPollMs
+        {
+            get { return (int)this[nameof(StatusPollMs)]; }
+            set { this[nameof(StatusPollMs)] = value; }
+        }
+    }
+
     public class SectionSensorClear : ConfigurationSection
     {
         [ConfigurationProperty(nameof(SensorClearSettings))]
@@ -343,6 +413,14 @@ namespace HikAGVWebAPI
             set { this[nameof(ConfirmCount)] = value; }
         }
 
+        // 中光電來源站（逗號分隔，例：D1,O1）：Sensor ON 且 HaveFlag=0 時寫 HaveFlag=1；Sensor OFF 清空時刪除未派出的 oNeed
+        [ConfigurationProperty(nameof(SensorOnStations), DefaultValue = "", IsRequired = false)]
+        public string SensorOnStations
+        {
+            get { return (string)this[nameof(SensorOnStations)]; }
+            set { this[nameof(SensorOnStations)] = value; }
+        }
+
         // "PLC位址:庫位StationNo"，逗號分隔可多筆，例：M10:B1,M11:B2
         [ConfigurationProperty(nameof(SensorMap), DefaultValue = "M10:B1", IsRequired = true)]
         public string SensorMap
@@ -350,6 +428,119 @@ namespace HikAGVWebAPI
             get { return (string)this[nameof(SensorMap)]; }
             set { this[nameof(SensorMap)] = value; }
         }
+
+        // T30：CPU 運行狀態 word 位址（iQ-R/Q/L 為 SD203，RUN=0）；非 RUN 或讀取失敗時暫停 sensor 判定。空白＝不檢查
+        [ConfigurationProperty(nameof(RunStatusAddress), DefaultValue = "", IsRequired = false)]
+        public string RunStatusAddress
+        {
+            get { return (string)this[nameof(RunStatusAddress)]; }
+            set { this[nameof(RunStatusAddress)] = value; }
+        }
+
+        // T30：恢復 RUN 後再等幾輪才恢復判定（等 PLC 程式把 sensor M bit 寫回）
+        [ConfigurationProperty(nameof(RunResumeGraceRounds), DefaultValue = 3, IsRequired = false)]
+        public int RunResumeGraceRounds
+        {
+            get { return (int)this[nameof(RunResumeGraceRounds)]; }
+            set { this[nameof(RunResumeGraceRounds)] = value; }
+        }
     }
     #endregion SensorClear Config
+
+    #region PLC Config（PLC 清單，T31）
+    /// <summary>PLC 清單；整段缺失時沿用 SensorClearSettings／LampOutputSettings 的單一 StationNumber。</summary>
+    public class SectionPlc : ConfigurationSection
+    {
+        [ConfigurationProperty("", IsDefaultCollection = true)]
+        public PlcElementCollection Plcs
+        {
+            get { return (PlcElementCollection)this[""]; }
+        }
+    }
+
+    [ConfigurationCollection(typeof(PlcElement))]
+    public class PlcElementCollection : ConfigurationElementCollection
+    {
+        protected override ConfigurationElement CreateNewElement() => new PlcElement();
+
+        // 每筆各自唯一：編號重複時不讓後者默默蓋掉前者，交由 PlcEndpointResolver 保留第一筆並提示
+        protected override object GetElementKey(ConfigurationElement element) => ((PlcElement)element).Key;
+    }
+
+    public class PlcElement : ConfigurationElement
+    {
+        internal readonly System.Guid Key = System.Guid.NewGuid();
+
+        // PLC 編號，對應 oPortPlc.PlcNo
+        [ConfigurationProperty(nameof(No), IsRequired = true)]
+        public int No
+        {
+            get { return (int)this[nameof(No)]; }
+            set { this[nameof(No)] = value; }
+        }
+
+        // 顯示用名稱（Log）
+        [ConfigurationProperty(nameof(Name), DefaultValue = "", IsRequired = false)]
+        public string Name
+        {
+            get { return (string)this[nameof(Name)]; }
+            set { this[nameof(Name)] = value; }
+        }
+
+        // MX Component 的 Logical Station Number（非 IP）
+        [ConfigurationProperty(nameof(StationNumber), IsRequired = true)]
+        public int StationNumber
+        {
+            get { return (int)this[nameof(StationNumber)]; }
+            set { this[nameof(StationNumber)] = value; }
+        }
+
+        // CPU 運行狀態位址（T30）；漏設時預設 SD203（保護生效），空字串＝不檢查
+        [ConfigurationProperty(nameof(RunStatusAddress), DefaultValue = "SD203", IsRequired = false)]
+        public string RunStatusAddress
+        {
+            get { return (string)this[nameof(RunStatusAddress)]; }
+            set { this[nameof(RunStatusAddress)] = value; }
+        }
+    }
+    #endregion PLC Config
+
+    #region LampOutput Config（三色燈輸出，T18）
+    public class SectionLampOutput : ConfigurationSection
+    {
+        [ConfigurationProperty(nameof(LampOutputSettings))]
+        public LampOutputSettings LampOutputSettings
+        {
+            get { return (LampOutputSettings)this[nameof(LampOutputSettings)]; }
+            set { this[nameof(LampOutputSettings)] = value; }
+        }
+    }
+
+    public class LampOutputSettings : ConfigurationElement
+    {
+        // 總開關：預設關閉；點位與各站啟用旗標在 DB oPortPlc（LampUseFlag）
+        [ConfigurationProperty(nameof(Enable), DefaultValue = "false", IsRequired = false)]
+        public string Enable
+        {
+            get { return (string)this[nameof(Enable)]; }
+            set { this[nameof(Enable)] = value; }
+        }
+
+        // MX Component 的 Logical Station Number（非 IP）
+        [ConfigurationProperty(nameof(StationNumber), DefaultValue = 1, IsRequired = false)]
+        public int StationNumber
+        {
+            get { return (int)this[nameof(StationNumber)]; }
+            set { this[nameof(StationNumber)] = value; }
+        }
+
+        // 輪詢 oPort 間隔（毫秒）
+        [ConfigurationProperty(nameof(PollIntervalMs), DefaultValue = 2000, IsRequired = false)]
+        public int PollIntervalMs
+        {
+            get { return (int)this[nameof(PollIntervalMs)]; }
+            set { this[nameof(PollIntervalMs)] = value; }
+        }
+    }
+    #endregion LampOutput Config
 }

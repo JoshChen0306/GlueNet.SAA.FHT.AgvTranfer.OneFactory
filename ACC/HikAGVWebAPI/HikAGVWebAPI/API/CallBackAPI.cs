@@ -183,6 +183,12 @@ namespace HikAGVWebAPI
 
                 mDB.Update_oPortEmpty(sCurrentPositionCode);
                 mLog.TraceOut($"Update oPort Rack ID To Empty And HaveFlag = E! [Position] : {sCurrentPositionCode}", Log.LogType.NONE);
+
+                // 中光電站點被取走 → 通知中光電 release（背景佇列，不阻塞回呼）
+                if (CgdWcsBootstrap.Current?.EnqueueRelease(sCurrentPositionCode) == true)
+                {
+                    mLog.TraceOut($"[CgdWcs] 排入 release [Position] : {sCurrentPositionCode}", Log.LogType.NONE);
+                }
             }
             catch (Exception ex)
             {
@@ -207,12 +213,23 @@ namespace HikAGVWebAPI
                     oMission.OkFlag = "Y";
                     oMission.EndTime = DateTime.Now.ToString("yyyyMMddHHmmssffffff");
                     mDB.Update_oPort(oMission, sHaveFlag);
+
+                    // 放貨到中光電站點 → Mapping(itemCode=WorkOrder)（緊接 oPort 寫入排入背景佇列，後續 DB 動作失敗也不漏送）
+                    if (CgdWcsBootstrap.Current?.EnqueueMapping(oMission.EndStation, oMission.WorkOrder) == true)
+                    {
+                        mLog.TraceOut($"[CgdWcs] 排入 Mapping [EndStation] : {oMission.EndStation}, [WorkOrder] : {oMission.WorkOrder}", Log.LogType.NONE);
+                    }
+
                     mDB.Update_oRequire(oMission);
                     mDB.Update_oMissionEndTime(oMission);
                     mDB.Insert_ubMission(oMission);
                     mDB.Delete_oMission(oMission);
                     mDB.Update_oShuttleStation(oMission, "I");
                     mLog.TraceOut($"Update End Job Finish!", Log.LogType.NONE);
+
+                    // 空搬偵測：目的站 sensor 連續未亮 → StockSensorLink 記 Warning（oPort 已被寫成有料，只能看 sensor）。
+                    // 放在主流程 DB 動作之後，附加功能失敗不影響任務歸檔
+                    StockSensorLinkBootstrap.Current?.WatchArrival(oMission.EndStation, oMission.TaskCode, oMission.BeginStation, DateTime.Now);
                 }
 
                 mDB.Update_ubActivation(ubActivation, "EndTime");

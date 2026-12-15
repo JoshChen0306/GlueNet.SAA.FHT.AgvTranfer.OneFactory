@@ -46,6 +46,7 @@
       <HintPath>..\HikAGVWebAPI\packages\MSTest.TestFramework.2.2.10\lib\net45\Microsoft.VisualStudio.TestPlatform.TestFramework.Extensions.dll</HintPath>
     </Reference>
     <Reference Include="System" />
+    <Reference Include="System.Configuration" />
     <Reference Include="System.Core" />
   </ItemGroup>
   <Choose>
@@ -57,10 +58,16 @@
     <Otherwise />
   </Choose>
   <ItemGroup>
+    <Compile Include="App_Start\CgdWcsLinkTests.cs" />
     <Compile Include="App_Start\CrossFloorManagerCooldownTests.cs" />
     <Compile Include="App_Start\CrossFloorManagerFloorTrustTests.cs" />
     <Compile Include="App_Start\CrossFloorManagerSelectNextMissionTests.cs" />
     <Compile Include="App_Start\ElevatorPathCalculatorTests.cs" />
+    <Compile Include="App_Start\EmptyTransferDetectionTests.cs" />
+    <Compile Include="App_Start\MultiPlcTests.cs" />
+    <Compile Include="App_Start\PlcRunStatusGuardTests.cs" />
+    <Compile Include="App_Start\PortPlcMappingTests.cs" />
+    <Compile Include="App_Start\RackStatusOutputManagerTests.cs" />
     <Compile Include="App_Start\ShuttleMapCodeResolverTests.cs" />
     <Compile Include="App_Start\StockSensorLinkManagerTests.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
