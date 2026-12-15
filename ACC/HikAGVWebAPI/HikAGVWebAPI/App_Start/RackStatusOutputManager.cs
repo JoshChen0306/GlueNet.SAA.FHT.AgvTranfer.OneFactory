@@ -152,6 +152,9 @@ namespace HikAGVWebAPI.App_Start
             _thread.Start();
         }
 
+        /// <summary>只通知停止、不等待（多顆 PLC 一起停止時先全部通知，T31）。</summary>
+        public void RequestStop() => _stop = true;
+
         public void Stop()
         {
             _stop = true;
@@ -183,7 +186,7 @@ namespace HikAGVWebAPI.App_Start
 
             try
             {
-                _writer = _writerFactory();   // 於 STA 執行緒建立 PlcDevice（COM）
+                _writer = _writerFactory();   // 生產用為共用連線（T31，COM 由 PlcConnectionPool 的 STA 執行緒持有）
             }
             catch (Exception ex)
             {
@@ -459,9 +462,10 @@ namespace HikAGVWebAPI.App_Start
     {
         /// <summary>
         /// 三色燈點位：資料表不存在 → 0 站（不輸出，不重試）；其他讀取失敗 → Retry；否則依 LampUseFlag 篩選。
-        /// 三色燈沒有設定檔備援（不像 sensor 有 SensorMap）。
+        /// 三色燈沒有設定檔備援（不像 sensor 有 SensorMap）。T31：只取 plcNo 的站點（knownPlcNos 為 null＝不分 PLC）。
         /// </summary>
-        public static LampMappingLoad ResolveLampMappings(Func<List<oPortPlcModel>> loadDb, Func<Exception, bool> isTableMissing = null)
+        public static LampMappingLoad ResolveLampMappings(Func<List<oPortPlcModel>> loadDb, Func<Exception, bool> isTableMissing = null,
+            int plcNo = 1, ICollection<int> knownPlcNos = null)
         {
             List<oPortPlcModel> rows;
             try
@@ -477,11 +481,18 @@ namespace HikAGVWebAPI.App_Start
                 return new LampMappingLoad(null, $"讀取 oPortPlc 失敗：{ex.Message}", retry: true);
             }
 
+            var warnings = new List<string>();
+            if (knownPlcNos != null)
+            {
+                rows = PlcEndpointResolver.SelectRows(rows, plcNo, knownPlcNos, out warnings);
+            }
+
             var mappings = RackStatusOutputManager.BuildLampMappings(rows, out var skipped);
-            return new LampMappingLoad(mappings, $"DB oPortPlc（{rows?.Count ?? 0} 列，啟用 {mappings.Count} 站）", false, skipped);
+            warnings.AddRange(skipped);
+            return new LampMappingLoad(mappings, $"DB oPortPlc（PLC {plcNo}：{rows?.Count ?? 0} 列，啟用 {mappings.Count} 站）", false, warnings);
         }
 
-        public static RackStatusOutputManager Create(string configFilePath)
+        public static RackStatusOutputGroup Create(string configFilePath)
         {
             Configuration config;
             try
@@ -504,18 +515,23 @@ namespace HikAGVWebAPI.App_Start
             var dbSettings = (config.GetSection(nameof(SectionDB)) as SectionDB)?.DBSettings;
             var logSettings = (config.GetSection(nameof(SectionLog)) as SectionLog)?.LogSettings;
 
-            Log log = logSettings != null ? new Log(logSettings.LogPath, "RackLamp") : new Log("RackLamp");
-            if (logSettings != null)
+            var plcs = PlcEndpointResolver.Load(config);
+            var knownPlcNos = plcs.Endpoints.Select(p => p.No).ToList();
+
+            return new RackStatusOutputGroup(plcs.Endpoints.Select(plc =>
             {
-                log.KeepDate = logSettings.KeepDate;
-            }
+                Log log = StockSensorLinkBootstrap.CreateLog(logSettings, "RackLamp", plc.No);
+                log.TraceOut($"[RackLamp] {plc}（三色燈站號 {plc.LampStationNumber}）", Log.LogType.TRACE);
+                foreach (var warning in plc == plcs.Endpoints[0] ? plcs.Warnings : new string[0])
+                {
+                    log.TraceOut($"[RackLamp] {warning}", Log.LogType.WARN);
+                }
 
-            var db = new SQLData(dbSettings?.DBName, dbSettings?.DBIP);
-            int station = settings.StationNumber;
-            Func<IBitWriter> writerFactory = () => new PlcDevice(station, log);
-            Func<LampMappingLoad> loader = () => ResolveLampMappings(db.Select_oPortPlc);
-
-            return new RackStatusOutputManager(loader, writerFactory, new SqlHaveFlagReader(db), log, settings.PollIntervalMs);
+                var db = new SQLData(dbSettings?.DBName, dbSettings?.DBIP);
+                Func<IBitWriter> writerFactory = () => StockSensorLinkBootstrap.AcquirePlc(plc.LampStationNumber, logSettings);
+                Func<LampMappingLoad> loader = () => ResolveLampMappings(db.Select_oPortPlc, null, plc.No, knownPlcNos);
+                return new RackStatusOutputManager(loader, writerFactory, new SqlHaveFlagReader(db), log, settings.PollIntervalMs);
+            }));
         }
     }
 }

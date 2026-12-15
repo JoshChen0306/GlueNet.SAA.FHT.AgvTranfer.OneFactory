@@ -8,8 +8,8 @@ namespace HikAGVWebAPI
     public class WebApiApplication : HttpApplication
     {
         private static Dispatch dispatch;
-        private static StockSensorLinkManager stockSensorLink;
-        private static RackStatusOutputManager rackLampOutput;
+        private static StockSensorLinkGroup stockSensorLink;
+        private static RackStatusOutputGroup rackLampOutput;
 
         private static readonly string ConfigFileName = string.Format("{0}\\Config\\FHtSetting.config",
             string.IsNullOrEmpty(AppDomain.CurrentDomain.RelativeSearchPath)

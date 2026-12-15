@@ -131,7 +131,8 @@ namespace HikAGVWebAPI.App_Start
         /// <summary>站點 PLC 點位（sensor／三色燈）；資料表不存在時由呼叫端接例外退回設定檔（T29）。</summary>
         public List<oPortPlcModel> Select_oPortPlc()
         {
-            string sSQL = @"select StationNo, SensorAddress, SensorUseFlag, LampGreen, LampYellow, LampRed, LampUseFlag, Remark
+            // 用 select *：DB 尚未加 PlcNo 欄位時仍可讀（PlcNo 為 null，視為 PLC 1），B1 監控不因部署順序停擺（T31）
+            string sSQL = @"select *
                               from oPortPlc
                              order by StationNo ";
             DataTable dt = mSql.QuerySqlByAutoOpen(sSQL).Tables[0];

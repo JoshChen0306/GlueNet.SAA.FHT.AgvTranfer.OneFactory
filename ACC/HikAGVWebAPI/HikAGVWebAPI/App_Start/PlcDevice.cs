@@ -12,7 +12,7 @@ namespace HikAGVWebAPI.App_Start
     /// 依行程位元（IntPtr.Size）自動選 32 位 ActUtlType 或 64 位 ActUtlType64，
     /// 須由呼叫端在同一條 STA 執行緒上建立與使用（COM 為 STA，避免跨執行緒 marshaling）。
     /// </summary>
-    public class PlcDevice : IBitReader, IWordReader, IBitWriter, IPlcConnectionState, IDisposable
+    public class PlcDevice : IPlcDevice
     {
         private readonly int _stationNumber;
         private readonly IActAdapter _act;
@@ -22,6 +22,9 @@ namespace HikAGVWebAPI.App_Start
         private int _openFailures;
         /// <summary>各點位連續讀寫失敗次數（key：R:位址 / W:位址），持續性錯誤時 Log 節流。</summary>
         private readonly Dictionary<string, int> _opFailures = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        /// <summary>讀寫成功總次數，與各點位上次失敗時的值比較，判斷期間連線是否正常（T31）。</summary>
+        private long _successCount;
+        private readonly Dictionary<string, long> _successAtFailure = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
 
         /// <summary>
         /// 最近一次讀寫是否因「連不上 PLC（Open 失敗）」而失敗。
@@ -30,12 +33,16 @@ namespace HikAGVWebAPI.App_Start
         public bool LastOpenFailed { get; private set; }
 
         public PlcDevice(int stationNumber, Log log = null)
+            : this(stationNumber, IntPtr.Size == 8 ? (IActAdapter)new Act64Adapter(stationNumber) : new Act86Adapter(stationNumber), log)
+        {
+        }
+
+        /// <summary>測試用：注入假的 COM 配接。</summary>
+        public PlcDevice(int stationNumber, IActAdapter act, Log log = null)
         {
             _stationNumber = stationNumber;
+            _act = act;
             _log = log;
-            _act = IntPtr.Size == 8
-                ? (IActAdapter)new Act64Adapter(stationNumber)
-                : new Act86Adapter(stationNumber);
         }
 
         /// <summary>確保連線已開啟；已開啟則不重複 Open。Open 失敗或例外都計入 Open 失敗次數。</summary>
@@ -98,10 +105,20 @@ namespace HikAGVWebAPI.App_Start
             }
         }
 
-        /// <summary>點位讀寫失敗：重置連線（下次重連），Log 依點位節流（第 1 次與每 30 次）。</summary>
+        /// <summary>
+        /// 點位讀寫失敗：重置連線（下次重連），Log 依點位節流（第 1 次與每 30 次）。
+        /// 同一點位再次失敗、但期間其他點位讀寫成功 → 連線正常、是該點位位址有問題，不重置：
+        /// sensor 與三色燈共用連線（T31），一個寫錯的燈號位址不可每輪關掉 sensor 正在用的連線。
+        /// 真的斷線時其他點位也會失敗，由它們觸發重置。
+        /// </summary>
         private void OnOperationFailed(string key, string message)
         {
-            ResetConnection();
+            bool addressProblem = _successAtFailure.TryGetValue(key, out long last) && _successCount > last;
+            _successAtFailure[key] = _successCount;
+            if (!addressProblem)
+            {
+                ResetConnection();
+            }
             int n = (_opFailures.TryGetValue(key, out int c) ? c : 0) + 1;
             _opFailures[key] = n;
             if (n == 1 || n % 30 == 0)
@@ -112,6 +129,8 @@ namespace HikAGVWebAPI.App_Start
 
         private void OnOperationSucceeded(string key)
         {
+            _successCount++;
+            _successAtFailure.Remove(key);
             if (_opFailures.TryGetValue(key, out int n))
             {
                 _opFailures.Remove(key);
@@ -223,8 +242,8 @@ namespace HikAGVWebAPI.App_Start
             Close();
         }
 
-        // --- 內部 COM 配接：32 / 64 位共用同一介面 ---
-        private interface IActAdapter
+        // --- COM 配接：32 / 64 位共用同一介面 ---
+        public interface IActAdapter
         {
             int Open();
             int Close();

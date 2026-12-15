@@ -442,6 +442,9 @@ namespace HikAGVWebAPI.App_Start
             _thread.Start();
         }
 
+        /// <summary>只通知停止、不等待（多顆 PLC 一起停止時先全部通知，T31）。</summary>
+        public void RequestStop() => _stop = true;
+
         public void Stop()
         {
             _stop = true;
@@ -485,7 +488,7 @@ namespace HikAGVWebAPI.App_Start
 
             try
             {
-                _reader = _readerFactory();   // 於 STA 執行緒建立 PlcDevice（COM）
+                _reader = _readerFactory();   // 生產用為共用連線（T31，COM 由 PlcConnectionPool 的 STA 執行緒持有）
             }
             catch (Exception ex)
             {
@@ -751,6 +754,14 @@ namespace HikAGVWebAPI.App_Start
             }
         }
 
+        /// <summary>該站是否有啟用的 sensor 點位（點位尚未載入時為空清單 → false）。</summary>
+        public bool MonitorsStation(string stationNo)
+        {
+            string station = stationNo?.Trim();
+            return !string.IsNullOrEmpty(station)
+                && Volatile.Read(ref _mappings).Any(m => string.Equals(m.StationNo, station, StringComparison.OrdinalIgnoreCase));
+        }
+
         /// <summary>
         /// 任務送達目的站（end 回呼）時登記等待到料。同站已有登記時以新任務取代並重新起算。
         /// 目的站不在 SensorMap → NoSensor（記 Trace）；站號為空 → InvalidStation（記資料異常 Warning），兩者都不判定空搬。
@@ -764,17 +775,7 @@ namespace HikAGVWebAPI.App_Start
             }
 
             string station = endStation.Trim();
-            bool hasSensor = false;
-            foreach (var m in Volatile.Read(ref _mappings))   // 點位尚未載入時為空清單 → NoSensor
-            {
-                if (string.Equals(m.StationNo, station, StringComparison.OrdinalIgnoreCase))
-                {
-                    hasSensor = true;
-                    break;
-                }
-            }
-
-            if (!hasSensor)
+            if (!MonitorsStation(station))
             {
                 _log?.TraceOut($"[StockSensorLink] 空搬偵測略過：目的站 {station} 無 sensor 對應（任務 {taskCode}）", Log.LogType.TRACE);
                 return ArrivalWatchResult.NoSensor;
@@ -1017,23 +1018,24 @@ namespace HikAGVWebAPI.App_Start
     /// <summary>
     /// 庫位 SENSOR 監控的組裝點（composition root）：
     /// 讀 FHtSetting.config 的 SectionSensorClear / SectionDB / SectionLog，
-    /// 組出 Log + SQLData + PlcDevice factory + SqlPortStateReader + SqlStockClearer，回傳設定好的 manager。
+    /// 每顆 PLC（SectionPlc，T31）組出 Log + SQLData + 共用 PLC 連線 + SqlPortStateReader + SqlStockClearer，回傳設定好的 manager。
     /// Enable!=true 或 Section 缺失時回傳 null（不啟動監控）；點位（DB oPortPlc 為準）由 manager 在掃描執行緒載入，
     /// 載入後沒有啟用點位則 manager 自行停止、不連 PLC（T29）。
     /// </summary>
     public static class StockSensorLinkBootstrap
     {
         /// <summary>執行中的監控（未啟動為 null）；供 end 回呼登記空搬偵測（比照 CgdWcsBootstrap.Current）。</summary>
-        public static StockSensorLinkManager Current { get; set; }
+        public static StockSensorLinkGroup Current { get; set; }
 
         /// <summary>
         /// 決定 sensor 點位（T29，code review C1 修正後規則）：
         ///   oPortPlc 有任何資料列 → 以 DB 為準（全部停用就是不監控，不可退回設定檔把現場關掉的 sensor 重新打開）；
         ///   oPortPlc 不存在（SQL 錯誤 208）或沒有資料列 → 退回設定檔 SensorMap（升級過渡期：尚未執行部署 SQL）；
         ///   其他讀取失敗（例：DB 連不上）→ Retry，由呼叫端稍後重試，不用設定檔的舊點位頂替。
+        /// T31：只取 plcNo 的站點（knownPlcNos＝設定檔內所有 PLC 編號；null＝不分 PLC）；設定檔 SensorMap 備援只屬於 PLC 1。
         /// </summary>
         public static SensorMappingLoad ResolveSensorMappings(Func<List<oPortPlcModel>> loadDb, string configSensorMap,
-            Func<Exception, bool> isTableMissing = null)
+            Func<Exception, bool> isTableMissing = null, int plcNo = 1, ICollection<int> knownPlcNos = null)
         {
             List<oPortPlcModel> rows;
             try
@@ -1044,23 +1046,33 @@ namespace HikAGVWebAPI.App_Start
             {
                 if ((isTableMissing ?? IsTableMissing)(ex))
                 {
-                    return FromConfig(configSensorMap, "oPortPlc 資料表不存在，請執行 Deploy_oPortPlc_ABBuilding1F.sql");
+                    return FromConfig(configSensorMap, "oPortPlc 資料表不存在，請執行 Deploy_oPortPlc_ABBuilding1F.sql", plcNo);
                 }
                 return new SensorMappingLoad(null, $"讀取 oPortPlc 失敗：{ex.Message}", false, retry: true);
             }
 
             if (rows == null || rows.Count == 0)
             {
-                return FromConfig(configSensorMap, "oPortPlc 沒有資料");
+                return FromConfig(configSensorMap, "oPortPlc 沒有資料", plcNo);
+            }
+
+            var warnings = new List<string>();
+            if (knownPlcNos != null)
+            {
+                rows = PlcEndpointResolver.SelectRows(rows, plcNo, knownPlcNos, out warnings);
             }
 
             var mappings = StockSensorLinkManager.BuildSensorMappings(rows, out List<string> skipped);
-            return new SensorMappingLoad(mappings, $"DB oPortPlc（{rows.Count} 列，啟用 {mappings.Count} 筆）", false, false, skipped);
+            warnings.AddRange(skipped);
+            return new SensorMappingLoad(mappings, $"DB oPortPlc（PLC {plcNo}：{rows.Count} 列，啟用 {mappings.Count} 筆）", false, false, warnings);
         }
 
-        private static SensorMappingLoad FromConfig(string configSensorMap, string reason)
-            => new SensorMappingLoad(StockSensorLinkManager.ParseSensorMap(configSensorMap),
-                $"設定檔 SensorMap=\"{configSensorMap}\"（{reason}；DB 點位未生效）", true, false);
+        private static SensorMappingLoad FromConfig(string configSensorMap, string reason, int plcNo)
+            => plcNo == PlcEndpointResolver.DefaultPlcNo
+                ? new SensorMappingLoad(StockSensorLinkManager.ParseSensorMap(configSensorMap),
+                    $"設定檔 SensorMap=\"{configSensorMap}\"（{reason}；DB 點位未生效）", true, false)
+                : new SensorMappingLoad(new List<SensorMapping>(),
+                    $"無（{reason}；設定檔 SensorMap 只用於 PLC {PlcEndpointResolver.DefaultPlcNo}）", true, false);
 
         /// <summary>例外鏈中是否有 SqlException 208（Invalid object name：資料表不存在）。</summary>
         public static bool IsTableMissing(Exception ex)
@@ -1075,7 +1087,8 @@ namespace HikAGVWebAPI.App_Start
             return false;
         }
 
-        public static StockSensorLinkManager Create(string configFilePath)
+        /// <summary>一顆 PLC 一個 manager；各自的 Log 資料夾（Log 非執行緒安全），PLC 1 沿用 StockSensorLink。</summary>
+        public static StockSensorLinkGroup Create(string configFilePath)
         {
             Configuration config;
             try
@@ -1103,20 +1116,50 @@ namespace HikAGVWebAPI.App_Start
             var dbSettings = (config.GetSection(nameof(SectionDB)) as SectionDB)?.DBSettings;
             var logSettings = (config.GetSection(nameof(SectionLog)) as SectionLog)?.LogSettings;
 
-            Log log = logSettings != null ? new Log(logSettings.LogPath, "StockSensorLink") : new Log("StockSensorLink");
+            var plcs = PlcEndpointResolver.Load(config);
+            var knownPlcNos = plcs.Endpoints.Select(p => p.No).ToList();
+            return new StockSensorLinkGroup(plcs.Endpoints.Select(p => CreateManager(p, knownPlcNos, settings, dbSettings, logSettings,
+                p == plcs.Endpoints[0] ? plcs.Warnings : new string[0])));
+        }
+
+        /// <summary>依設定建立 Log；PLC 2 以後各自一個資料夾（名稱加 _PLCn），PLC 1 沿用原名稱。</summary>
+        internal static Log CreateLog(LogSettings logSettings, string name, int plcNo = PlcEndpointResolver.DefaultPlcNo)
+        {
+            if (plcNo != PlcEndpointResolver.DefaultPlcNo)
+            {
+                name += "_PLC" + plcNo;
+            }
+
+            Log log = logSettings != null ? new Log(logSettings.LogPath, name) : new Log(name);
             if (logSettings != null)
             {
                 log.KeepDate = logSettings.KeepDate;
+            }
+            return log;
+        }
+
+        /// <summary>取得站號的共用連線（sensor 與三色燈共用一條）；連線層 Log 寫到 PlcConnection_站號。</summary>
+        internal static IPlcDevice AcquirePlc(int stationNumber, LogSettings logSettings)
+            => PlcConnectionPool.Default.Acquire(stationNumber,
+                () => new PlcDevice(stationNumber, CreateLog(logSettings, "PlcConnection_" + stationNumber)));
+
+        private static StockSensorLinkManager CreateManager(PlcEndpoint plc, ICollection<int> knownPlcNos,
+            SensorClearSettings settings, DBSettings dbSettings, LogSettings logSettings, IEnumerable<string> configWarnings)
+        {
+            Log log = CreateLog(logSettings, "StockSensorLink", plc.No);
+            log.TraceOut($"[StockSensorLink] {plc}", Log.LogType.TRACE);
+            foreach (var warning in configWarnings)
+            {
+                log.TraceOut($"[StockSensorLink] {warning}", Log.LogType.WARN);
             }
 
             var db = new SQLData(dbSettings?.DBName, dbSettings?.DBIP);
 
             // 點位以 DB oPortPlc 為準（T29），由掃描執行緒載入（DB 未就緒時重試），不在 Application_Start 同步查 DB
             string configSensorMap = settings.SensorMap;
-            Func<SensorMappingLoad> mappingLoader = () => ResolveSensorMappings(db.Select_oPortPlc, configSensorMap);
+            Func<SensorMappingLoad> mappingLoader = () => ResolveSensorMappings(db.Select_oPortPlc, configSensorMap, null, plc.No, knownPlcNos);
 
-            int station = settings.StationNumber;
-            Func<IBitReader> readerFactory = () => new PlcDevice(station, log);
+            Func<IBitReader> readerFactory = () => AcquirePlc(plc.StationNumber, logSettings);
             IPortStateReader portReader = new SqlPortStateReader(db, log);
             IStockClearer clearer = new SqlStockClearer(db, log);
             IStockRegistrar registrar = new SqlStockRegistrar(db, log);
@@ -1126,7 +1169,7 @@ namespace HikAGVWebAPI.App_Start
             return new StockSensorLinkManager(mappingLoader, readerFactory, clearer, portReader, log,
                 settings.PollIntervalMs, settings.ConfirmCount, registrar, taskStore, sensorOnStations)
             {
-                RunStatusAddress = settings.RunStatusAddress,
+                RunStatusAddress = plc.RunStatusAddress,
                 RunResumeGraceRounds = settings.RunResumeGraceRounds,
             };
         }

@@ -447,6 +447,64 @@ namespace HikAGVWebAPI
     }
     #endregion SensorClear Config
 
+    #region PLC Config（PLC 清單，T31）
+    /// <summary>PLC 清單；整段缺失時沿用 SensorClearSettings／LampOutputSettings 的單一 StationNumber。</summary>
+    public class SectionPlc : ConfigurationSection
+    {
+        [ConfigurationProperty("", IsDefaultCollection = true)]
+        public PlcElementCollection Plcs
+        {
+            get { return (PlcElementCollection)this[""]; }
+        }
+    }
+
+    [ConfigurationCollection(typeof(PlcElement))]
+    public class PlcElementCollection : ConfigurationElementCollection
+    {
+        protected override ConfigurationElement CreateNewElement() => new PlcElement();
+
+        // 每筆各自唯一：編號重複時不讓後者默默蓋掉前者，交由 PlcEndpointResolver 保留第一筆並提示
+        protected override object GetElementKey(ConfigurationElement element) => ((PlcElement)element).Key;
+    }
+
+    public class PlcElement : ConfigurationElement
+    {
+        internal readonly System.Guid Key = System.Guid.NewGuid();
+
+        // PLC 編號，對應 oPortPlc.PlcNo
+        [ConfigurationProperty(nameof(No), IsRequired = true)]
+        public int No
+        {
+            get { return (int)this[nameof(No)]; }
+            set { this[nameof(No)] = value; }
+        }
+
+        // 顯示用名稱（Log）
+        [ConfigurationProperty(nameof(Name), DefaultValue = "", IsRequired = false)]
+        public string Name
+        {
+            get { return (string)this[nameof(Name)]; }
+            set { this[nameof(Name)] = value; }
+        }
+
+        // MX Component 的 Logical Station Number（非 IP）
+        [ConfigurationProperty(nameof(StationNumber), IsRequired = true)]
+        public int StationNumber
+        {
+            get { return (int)this[nameof(StationNumber)]; }
+            set { this[nameof(StationNumber)] = value; }
+        }
+
+        // CPU 運行狀態位址（T30）；漏設時預設 SD203（保護生效），空字串＝不檢查
+        [ConfigurationProperty(nameof(RunStatusAddress), DefaultValue = "SD203", IsRequired = false)]
+        public string RunStatusAddress
+        {
+            get { return (string)this[nameof(RunStatusAddress)]; }
+            set { this[nameof(RunStatusAddress)] = value; }
+        }
+    }
+    #endregion PLC Config
+
     #region LampOutput Config（三色燈輸出，T18）
     public class SectionLampOutput : ConfigurationSection
     {
